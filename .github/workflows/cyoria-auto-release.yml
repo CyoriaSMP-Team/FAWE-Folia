@@ -24,24 +24,24 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: cyoria-evidence-release-\${{ github.event.workflow_run.head_sha }}
+  group: cyoria-evidence-release-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 jobs:
   release:
-    if: \${{ github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Verify exact candidate, PR and CI
         id: gate
         env:
-          GH_TOKEN: \${{ github.token }}
-          CANDIDATE_SHA: \${{ github.event.workflow_run.head_sha }}
-          HEAD_BRANCH: \${{ github.event.workflow_run.head_branch }}
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
-          test "\${#CANDIDATE_SHA}" -eq 40
+          test "${#CANDIDATE_SHA}" -eq 40
 
           RUNS_JSON="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$CANDIDATE_SHA" -F per_page=100)"
           LATEST_RUNTIME="$(jq -c '[.workflow_runs[] | select(.name == "Folia 1.21.11 Runtime Smoke Test")] | sort_by(.created_at) | if length > 0 then last else empty end' <<< "$RUNS_JSON")"
@@ -53,7 +53,7 @@ jobs:
 
           RELEVANT_RUNS="$(jq -c '.workflow_runs | map(select(.name | test("Build|CI|JUnit|checkstyle|Test"; "i")) | select(.name != "Build PR")) | sort_by(.name) | group_by(.name) | map(sort_by(.created_at) | last)' <<< "$RUNS_JSON")"
           test "$(jq 'length' <<< "$RELEVANT_RUNS")" -gt 0
-          BAD_RUNS="$(jq -r '[.[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.name)=\(.conclusion // .status)"] | join(", ")' <<< "$RELEVANT_RUNS")"
+          BAD_RUNS="$(jq -r '[.[] | select(.conclusion != "success" and .conclusion != "skipped") | "(.name)=(.conclusion // .status)"] | join(", ")' <<< "$RELEVANT_RUNS")"
           if [[ -n "$BAD_RUNS" ]]; then
             echo "Blocking exact-SHA CI runs: $BAD_RUNS"
             exit 1
@@ -74,10 +74,10 @@ jobs:
       - name: Download and verify exact Folia runtime evidence
         id: evidence
         env:
-          GH_TOKEN: \${{ github.token }}
-          CANDIDATE_SHA: \${{ steps.gate.outputs.candidate_sha }}
-          RUNTIME_RUN_ID: \${{ steps.gate.outputs.runtime_run_id }}
-          PR_NUMBER: \${{ steps.gate.outputs.pr_number }}
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ steps.gate.outputs.candidate_sha }}
+          RUNTIME_RUN_ID: ${{ steps.gate.outputs.runtime_run_id }}
+          PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
         run: |
           set -euo pipefail
           ARTIFACTS_JSON="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUNTIME_RUN_ID/artifacts")"
@@ -101,7 +101,7 @@ jobs:
           PLUGIN_REL="$(awk '{print $2}' <<< "$PLUGIN_LINE")"
           PLUGIN_FILE="runtime-evidence/$PLUGIN_REL"
           if [[ ! -f "$PLUGIN_FILE" ]]; then
-            PLUGIN_FILE="$(find runtime-evidence -type f -path '*/plugins/*.jar' -iname "*\${PLUGIN_NAME}*.jar" -print -quit)"
+            PLUGIN_FILE="$(find runtime-evidence -type f -path '*/plugins/*.jar' -iname "*$PLUGIN_NAME*.jar" -print -quit)"
           fi
           test -n "$PLUGIN_FILE"
           test -f "$PLUGIN_FILE"
@@ -124,18 +124,18 @@ jobs:
 
       - name: Publish exact-candidate GitHub prerelease
         env:
-          GH_TOKEN: \${{ github.token }}
-          CANDIDATE_SHA: \${{ steps.gate.outputs.candidate_sha }}
-          RUNTIME_RUN_ID: \${{ steps.gate.outputs.runtime_run_id }}
-          PR_NUMBER: \${{ steps.gate.outputs.pr_number }}
-          PLUGIN_NAME: \${{ steps.evidence.outputs.plugin_name }}
-          PLUGIN_FILE: \${{ steps.evidence.outputs.plugin_file }}
-          PLUGIN_SHA: \${{ steps.evidence.outputs.plugin_sha }}
-          FOLIA_BUILD: \${{ steps.evidence.outputs.folia_build }}
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ steps.gate.outputs.candidate_sha }}
+          RUNTIME_RUN_ID: ${{ steps.gate.outputs.runtime_run_id }}
+          PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
+          PLUGIN_NAME: ${{ steps.evidence.outputs.plugin_name }}
+          PLUGIN_FILE: ${{ steps.evidence.outputs.plugin_file }}
+          PLUGIN_SHA: ${{ steps.evidence.outputs.plugin_sha }}
+          FOLIA_BUILD: ${{ steps.evidence.outputs.folia_build }}
         run: |
           set -euo pipefail
-          SHORT_SHA="\${CANDIDATE_SHA:0:12}"
-          TAG="cyoria-folia-\${SHORT_SHA}"
+          SHORT_SHA="${CANDIDATE_SHA:0:12}"
+          TAG="cyoria-folia-$SHORT_SHA"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Prerelease already exists for $CANDIDATE_SHA"
             exit 0
@@ -152,9 +152,4 @@ jobs:
 
           This prerelease is not a production deployment. Functional/regression testing and manual review are still required before production use.
           EOF
-          gh release create "$TAG" "release-assets/$PLUGIN_FILE" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$CANDIDATE_SHA" \
-            --title "$PLUGIN_NAME Folia 1.21.11 preview $SHORT_SHA" \
-            --notes-file release-notes.md \
-            --prerelease
+          gh release create "$TAG" "release-assets/$PLUGIN_FILE"             --repo "$GITHUB_REPOSITORY"             --target "$CANDIDATE_SHA"             --title "$PLUGIN_NAME Folia 1.21.11 preview $SHORT_SHA"             --notes-file release-notes.md             --prerelease
