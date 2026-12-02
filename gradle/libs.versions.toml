@@ -146,6 +146,27 @@ mockito-junit-jupiter = { group = "org.mockito", name = "mockito-core" }
 
 log4j-core = { group = "org.apache.logging.log4j", name = "log4j-core", version.ref = "log4j" }
 
+## Piston
+[libraries.piston-core]
+module = "org.enginehub.piston:core"
+version.ref = "piston"
+
+[libraries.piston-defaultImpl]
+module = "org.enginehub.piston:default-impl"
+version.ref = "piston"
+
+[libraries.piston-coreAp-annotations]
+module = "org.enginehub.piston.core-ap:annotations"
+version.ref = "piston"
+
+[libraries.piston-coreAp-processor]
+module = "org.enginehub.piston.core-ap:processor"
+version.ref = "piston"
+
+[libraries.piston-coreAp-runtime]
+module = "org.enginehub.piston.core-ap:runtime"
+version.ref = "piston"
+
 [plugins]
 pluginyml = { id = "net.minecrell.plugin-yml.bukkit", version.ref = "pluginyml" }
 mod-publish-plugin = { id = "me.modmuss50.mod-publish-plugin", version.ref = "mod-publish-plugin" }
