@@ -1,67 +1,160 @@
-name: Cyoria Folia Auto Release
+name: Cyoria Folia Evidence-Gated Auto Release
 
 on:
-  push:
-    branches:
-      - 'main'
-    paths-ignore:
-      - '**/*.md'
-      - '.github/workflows/official-upstream-sync.yml'
-  workflow_dispatch:
+  workflow_run:
+    workflows:
+      - "Folia 1.21.11 Runtime Smoke Test"
+      - "Folia 1.21.11 Build (development)"
+      - "Folia 1.21.11 Development CI"
+      - "Paper 1.21.11 Compatibility Build and Test"
+      - "Java 21 CI"
+      - "Java 25 CI"
+      - "JUnit 21"
+      - "JUnit 25"
+      - "checkstyle"
+      - "Gradle Build"
+      - "PR: Test"
+      - "PR: Checkstyle"
+      - "CI"
+    types: [completed]
 
 permissions:
+  actions: read
   contents: write
+  pull-requests: read
 
 concurrency:
-  group: cyoria-folia-release-${{ github.ref }}
+  group: cyoria-evidence-release-\${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 jobs:
   release:
-    if: ${{ false }} # Fail closed until exact-commit Folia 1.21.11 runtime evidence is available
+    if: \${{ github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '25'
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-      - name: Build
-        run: |
-          chmod +x ./gradlew
-          ./gradlew build --no-daemon
-      - name: Collect distributable JARs
-        shell: bash
-        run: |
-          mkdir -p release-assets
-          find . -type f \( -path '*/build/libs/*.jar' -o -path './target/*.jar' -o -path '*/target/*.jar' \) \
-            ! -iname '*-sources.jar' ! -iname '*-javadoc.jar' \
-            ! -iname '*-tests.jar' ! -iname '*-test.jar' \
-            ! -iname '*-plain.jar' ! -iname '*-api.jar' \
-            ! -path '*/.gradle/*' -print0 |
-          while IFS= read -r -d '' file; do
-            base="$(basename "$file")"
-            if [[ -e "release-assets/$base" ]]; then
-              base="$(echo "$file" | sed 's@^./@@; s@/@-@g')"
-            fi
-            cp "$file" "release-assets/$base"
-          done
-          test "$(find release-assets -name '*.jar' | wc -l)" -gt 0
-          ls -lah release-assets
-      - name: Publish GitHub prerelease
-        shell: bash
+      - name: Verify exact candidate, PR and CI
+        id: gate
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: \${{ github.token }}
+          CANDIDATE_SHA: \${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: \${{ github.event.workflow_run.head_branch }}
         run: |
-          short_sha="${GITHUB_SHA:0:12}"
-          tag="cyoria-folia-${GITHUB_RUN_NUMBER}-${short_sha}"
-          gh release create "$tag" release-assets/*.jar \
-            --target "$GITHUB_SHA" \
-            --title "FAWE-Folia build ${GITHUB_RUN_NUMBER}" \
-            --notes "Automated CyoriaSMP Folia development build from commit ${GITHUB_SHA}. Compatibility with Folia must be verified before production deployment." \
+          set -euo pipefail
+          test "\${#CANDIDATE_SHA}" -eq 40
+
+          RUNS_JSON="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$CANDIDATE_SHA" -F per_page=100)"
+          LATEST_RUNTIME="$(jq -c '[.workflow_runs[] | select(.name == "Folia 1.21.11 Runtime Smoke Test")] | sort_by(.created_at) | if length > 0 then last else empty end' <<< "$RUNS_JSON")"
+          test -n "$LATEST_RUNTIME"
+          test "$(jq -r '.head_sha' <<< "$LATEST_RUNTIME")" = "$CANDIDATE_SHA"
+          test "$(jq -r '.status' <<< "$LATEST_RUNTIME")" = "completed"
+          test "$(jq -r '.conclusion' <<< "$LATEST_RUNTIME")" = "success"
+          RUNTIME_RUN_ID="$(jq -r '.id' <<< "$LATEST_RUNTIME")"
+
+          RELEVANT_RUNS="$(jq -c '.workflow_runs | map(select(.name | test("Build|CI|JUnit|checkstyle|Test"; "i")) | select(.name != "Build PR")) | sort_by(.name) | group_by(.name) | map(sort_by(.created_at) | last)' <<< "$RUNS_JSON")"
+          test "$(jq 'length' <<< "$RELEVANT_RUNS")" -gt 0
+          BAD_RUNS="$(jq -r '[.[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.name)=\(.conclusion // .status)"] | join(", ")' <<< "$RELEVANT_RUNS")"
+          if [[ -n "$BAD_RUNS" ]]; then
+            echo "Blocking exact-SHA CI runs: $BAD_RUNS"
+            exit 1
+          fi
+          BUILD_COUNT="$(jq '[.[] | select(.name | test("Build|CI"; "i")) | select(.conclusion == "success")] | length' <<< "$RELEVANT_RUNS")"
+          test "$BUILD_COUNT" -gt 0
+
+          PR_JSON="$(gh api "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f head="$GITHUB_REPOSITORY:$HEAD_BRANCH" -f base=folia/1.21.11)"
+          PR_NUMBER="$(jq -r '.[0].number // empty' <<< "$PR_JSON")"
+          PR_HEAD="$(jq -r '.[0].head.sha // empty' <<< "$PR_JSON")"
+          test -n "$PR_NUMBER"
+          test "$PR_HEAD" = "$CANDIDATE_SHA"
+
+          echo "candidate_sha=$CANDIDATE_SHA" >> "$GITHUB_OUTPUT"
+          echo "runtime_run_id=$RUNTIME_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Download and verify exact Folia runtime evidence
+        id: evidence
+        env:
+          GH_TOKEN: \${{ github.token }}
+          CANDIDATE_SHA: \${{ steps.gate.outputs.candidate_sha }}
+          RUNTIME_RUN_ID: \${{ steps.gate.outputs.runtime_run_id }}
+          PR_NUMBER: \${{ steps.gate.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          ARTIFACTS_JSON="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUNTIME_RUN_ID/artifacts")"
+          ARTIFACT_NAME="$(jq -r '[.artifacts[] | select(.expired == false) | select(.name | test("runtime"; "i"))] | if length > 0 then first.name else empty end' <<< "$ARTIFACTS_JSON")"
+          test -n "$ARTIFACT_NAME"
+          mkdir -p runtime-evidence release-assets
+          gh run download "$RUNTIME_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT_NAME" --dir runtime-evidence
+
+          EVIDENCE_FILE="$(find runtime-evidence -type f -name evidence.txt -print -quit)"
+          test -n "$EVIDENCE_FILE"
+          grep -Fx "commit=$CANDIDATE_SHA" "$EVIDENCE_FILE"
+          grep -Fx "folia_version=1.21.11" "$EVIDENCE_FILE"
+          FOLIA_BUILD="$(sed -n 's/^folia_build=//p' "$EVIDENCE_FILE" | head -n 1)"
+          PLUGIN_NAME="$(sed -n 's/^plugin=//p' "$EVIDENCE_FILE" | head -n 1)"
+          test -n "$FOLIA_BUILD"
+          test -n "$PLUGIN_NAME"
+
+          PLUGIN_LINE="$(grep -E '^[0-9a-f]{64}  .*plugins/.*\.jar$' "$EVIDENCE_FILE" | grep -iF "$PLUGIN_NAME" | head -n 1 || true)"
+          test -n "$PLUGIN_LINE"
+          PLUGIN_SHA="$(awk '{print $1}' <<< "$PLUGIN_LINE")"
+          PLUGIN_REL="$(awk '{print $2}' <<< "$PLUGIN_LINE")"
+          PLUGIN_FILE="runtime-evidence/$PLUGIN_REL"
+          if [[ ! -f "$PLUGIN_FILE" ]]; then
+            PLUGIN_FILE="$(find runtime-evidence -type f -path '*/plugins/*.jar' -iname "*\${PLUGIN_NAME}*.jar" -print -quit)"
+          fi
+          test -n "$PLUGIN_FILE"
+          test -f "$PLUGIN_FILE"
+          ACTUAL_PLUGIN_SHA="$(sha256sum "$PLUGIN_FILE" | awk '{print $1}')"
+          test "$ACTUAL_PLUGIN_SHA" = "$PLUGIN_SHA"
+
+          SERVER_FILE="$(find runtime-evidence -type f -name folia.jar -print -quit)"
+          test -n "$SERVER_FILE"
+          FILL_JSON="$(curl -fsSL -H "User-Agent: CyoriaSMP-GitHub-Actions/1.0 (https://cytechteam.dev)" "https://fill.papermc.io/v3/projects/folia/versions/1.21.11/builds")"
+          SERVER_SHA="$(jq -r --arg build "$FOLIA_BUILD" '.[] | select((.id | tostring) == $build) | .downloads."server:default".checksums.sha256' <<< "$FILL_JSON" | head -n 1)"
+          test -n "$SERVER_SHA"
+          echo "$SERVER_SHA  $SERVER_FILE" | sha256sum -c -
+
+          cp "$PLUGIN_FILE" "release-assets/$(basename "$PLUGIN_FILE")"
+          echo "plugin_name=$PLUGIN_NAME" >> "$GITHUB_OUTPUT"
+          echo "plugin_file=$(basename "$PLUGIN_FILE")" >> "$GITHUB_OUTPUT"
+          echo "plugin_sha=$PLUGIN_SHA" >> "$GITHUB_OUTPUT"
+          echo "folia_build=$FOLIA_BUILD" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Publish exact-candidate GitHub prerelease
+        env:
+          GH_TOKEN: \${{ github.token }}
+          CANDIDATE_SHA: \${{ steps.gate.outputs.candidate_sha }}
+          RUNTIME_RUN_ID: \${{ steps.gate.outputs.runtime_run_id }}
+          PR_NUMBER: \${{ steps.gate.outputs.pr_number }}
+          PLUGIN_NAME: \${{ steps.evidence.outputs.plugin_name }}
+          PLUGIN_FILE: \${{ steps.evidence.outputs.plugin_file }}
+          PLUGIN_SHA: \${{ steps.evidence.outputs.plugin_sha }}
+          FOLIA_BUILD: \${{ steps.evidence.outputs.folia_build }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="\${CANDIDATE_SHA:0:12}"
+          TAG="cyoria-folia-\${SHORT_SHA}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Prerelease already exists for $CANDIDATE_SHA"
+            exit 0
+          fi
+          cat > release-notes.md <<EOF
+          Automated experimental prerelease for Folia 1.21.11.
+
+          - Candidate commit: $CANDIDATE_SHA
+          - Pull request: #$PR_NUMBER
+          - Folia build: $FOLIA_BUILD
+          - Runtime workflow run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUNTIME_RUN_ID
+          - Plugin: $PLUGIN_NAME
+          - Plugin JAR SHA-256: $PLUGIN_SHA
+
+          This prerelease is not a production deployment. Functional/regression testing and manual review are still required before production use.
+          EOF
+          gh release create "$TAG" "release-assets/$PLUGIN_FILE" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$CANDIDATE_SHA" \
+            --title "$PLUGIN_NAME Folia 1.21.11 preview $SHORT_SHA" \
+            --notes-file release-notes.md \
             --prerelease
