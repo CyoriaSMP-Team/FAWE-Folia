@@ -29,7 +29,7 @@ concurrency:
 
 jobs:
   release:
-    if: ${{ github.event.workflow_run.conclusion == 'success' && (startsWith(github.event.workflow_run.head_branch, 'sync/') || startsWith(github.event.workflow_run.head_branch, 'fix/') || startsWith(github.event.workflow_run.head_branch, 'automation/') || startsWith(github.event.workflow_run.head_branch, 'ci/') || startsWith(github.event.workflow_run.head_branch, 'release/')) }}
+    if: false # Fail closed until Universal Fork matrix and exact-SHA Paper/Folia functional evidence are implemented.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -43,7 +43,7 @@ jobs:
           set -euo pipefail
           test "${#CANDIDATE_SHA}" -eq 40
 
-          RUNS_JSON="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$CANDIDATE_SHA" -F per_page=100)"
+          RUNS_JSON="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$CANDIDATE_SHA" -F per_page=100)"
           LATEST_RUNTIME="$(jq -c '[.workflow_runs[] | select(.name == "Folia 1.21.11 Runtime Smoke Test")] | sort_by(.created_at) | if length > 0 then last else empty end' <<< "$RUNS_JSON")"
           test -n "$LATEST_RUNTIME"
           test "$(jq -r '.head_sha' <<< "$LATEST_RUNTIME")" = "$CANDIDATE_SHA"
@@ -53,7 +53,7 @@ jobs:
 
           RELEVANT_RUNS="$(jq -c '.workflow_runs | map(select(.name | test("Build|CI|JUnit|checkstyle|Test"; "i")) | select(.name != "Build PR")) | sort_by(.name) | group_by(.name) | map(sort_by(.created_at) | last)' <<< "$RUNS_JSON")"
           test "$(jq 'length' <<< "$RELEVANT_RUNS")" -gt 0
-          BAD_RUNS="$(jq -r '[.[] | select(.conclusion != "success" and .conclusion != "skipped") | "(.name)=(.conclusion // .status)"] | join(", ")' <<< "$RELEVANT_RUNS")"
+          BAD_RUNS="$(jq -r '[.[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.name)=\(.conclusion // .status)"] | join(", ")' <<< "$RELEVANT_RUNS")"
           if [[ -n "$BAD_RUNS" ]]; then
             echo "Blocking exact-SHA CI runs: $BAD_RUNS"
             exit 1
@@ -61,7 +61,7 @@ jobs:
           BUILD_COUNT="$(jq '[.[] | select(.name | test("Build|CI"; "i")) | select(.conclusion == "success")] | length' <<< "$RELEVANT_RUNS")"
           test "$BUILD_COUNT" -gt 0
 
-          PR_JSON="$(gh api "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f head="$GITHUB_REPOSITORY:$HEAD_BRANCH" -f base=folia/1.21.11)"
+          PR_JSON="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f head="$GITHUB_REPOSITORY:$HEAD_BRANCH" -f base=folia/1.21.11)"
           PR_NUMBER="$(jq -r '.[0].number // empty' <<< "$PR_JSON")"
           PR_HEAD="$(jq -r '.[0].head.sha // empty' <<< "$PR_JSON")"
           test -n "$PR_NUMBER"
